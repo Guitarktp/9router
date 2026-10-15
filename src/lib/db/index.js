@@ -6,6 +6,8 @@ import {
   parseActiveConnections,
   parseActiveConnectionsForImport,
 } from "./repos/apiKeysRepo.js";
+import { keyAccessFromColumns, keyAccessToColumns, validateKeyAccessInput } from "@/shared/utils/keyAccess.js";
+import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
 
 // Settings
 export {
@@ -34,7 +36,7 @@ export {
 
 // API keys
 export {
-  getApiKeys, getApiKeyById, getApiKeyByValue, createApiKey, updateApiKey, deleteApiKey, validateApiKey,
+  getApiKeys, getApiKeyById, getApiKeyByKey, getApiKeyByValue, createApiKey, updateApiKey, deleteApiKey, validateApiKey,
 } from "./repos/apiKeysRepo.js";
 
 // Combos
@@ -82,7 +84,17 @@ export async function exportDb() {
     providerConnections: db.all(`SELECT * FROM providerConnections`).map((r) => ({ ...parseJson(r.data, {}), id: r.id, provider: r.provider, authType: r.authType, name: r.name, email: r.email, priority: r.priority, isActive: r.isActive === 1, createdAt: r.createdAt, updatedAt: r.updatedAt })),
     providerNodes: db.all(`SELECT * FROM providerNodes`).map((r) => ({ ...parseJson(r.data, {}), id: r.id, type: r.type, name: r.name, createdAt: r.createdAt, updatedAt: r.updatedAt })),
     proxyPools: db.all(`SELECT * FROM proxyPools`).map((r) => ({ ...parseJson(r.data, {}), id: r.id, isActive: r.isActive === 1, testStatus: r.testStatus, createdAt: r.createdAt, updatedAt: r.updatedAt })),
-    apiKeys: db.all(`SELECT * FROM apiKeys`).map((r) => ({ id: r.id, key: r.key, name: r.name, machineId: r.machineId, isActive: r.isActive === 1, activeProviders: parseActiveProviders(r.activeProviders), activeConnections: parseActiveConnections(r.activeConnections), createdAt: r.createdAt })),
+    apiKeys: db.all(`SELECT * FROM apiKeys`).map((r) => ({
+      id: r.id,
+      key: r.key,
+      name: r.name,
+      machineId: r.machineId,
+      isActive: r.isActive === 1,
+      activeProviders: parseActiveProviders(r.activeProviders),
+      activeConnections: parseActiveConnections(r.activeConnections),
+      access: keyAccessFromColumns(r.accessRestricted, r.accessAllow),
+      createdAt: r.createdAt,
+    })),
     combos: db.all(`SELECT * FROM combos`).map((r) => ({ id: r.id, name: r.name, kind: r.kind, models: parseJson(r.models, []), createdAt: r.createdAt, updatedAt: r.updatedAt })),
     modelAliases: {},
     customModels: [],
@@ -148,11 +160,28 @@ export async function importDb(payload) {
         k.activeConnections,
         payload.providerConnections || [],
       );
+      // Per-key access: a backup without `access` (older version) restores
+      // unrestricted, exactly as before; a malformed `access` is refused.
+      let access = KEY_ACCESS_UNRESTRICTED;
+      if (k.access !== undefined) {
+        const checked = validateKeyAccessInput(k.access);
+        if (!checked.ok) throw new Error(`apiKeys ${k.id}: ${checked.error}`);
+        access = checked.value;
+      }
+      const cols = keyAccessToColumns(access);
       db.run(
         `INSERT OR REPLACE INTO apiKeys(
-          id, key, name, machineId, isActive, activeProviders, activeConnections, createdAt
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-        [k.id, k.key, k.name || null, k.machineId || null, k.isActive === false ? 0 : 1, activeProviders === null ? null : stringifyJson(activeProviders), activeConnections === null ? null : stringifyJson(activeConnections), k.createdAt || new Date().toISOString()]
+          id, key, name, machineId, isActive,
+          activeProviders, activeConnections,
+          accessRestricted, accessAllow, createdAt
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          k.id, k.key, k.name || null, k.machineId || null, k.isActive === false ? 0 : 1,
+          activeProviders === null ? null : stringifyJson(activeProviders),
+          activeConnections === null ? null : stringifyJson(activeConnections),
+          cols.accessRestricted, cols.accessAllow,
+          k.createdAt || new Date().toISOString(),
+        ],
       );
     }
     for (const c of payload.combos || []) {

@@ -30,6 +30,7 @@ import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
+import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 
 /**
  * Handle chat completion request
@@ -87,6 +88,12 @@ export async function handleChat(request, clientRawRequest = null) {
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing model");
   }
 
+  // Upstream model/combo access is independent from the custom provider and
+  // connection routing policy. Enforce both before bypass or credential lookup.
+  const keyAccess = await getKeyAccessContext(request);
+  const keyAccessDenied = await enforceKeyAccess(keyAccess, modelStr);
+  if (keyAccessDenied) return keyAccessDenied;
+
   // Resolve and authorize the requested direct provider or combo before a
   // synthetic CLI response. This preflight does not consume rotation state or
   // select credentials.
@@ -122,6 +129,7 @@ export async function handleChat(request, clientRawRequest = null) {
       request,
       apiKey,
       routingContext,
+      keyAccess,
       settings,
       requiredCapabilities,
       comboModelsAreAuthorized: true,
@@ -130,8 +138,13 @@ export async function handleChat(request, clientRawRequest = null) {
 
   // Single model request — may still switch to a capacity-adapter model if the
   // target lacks a capability the request needs (e.g. no vision, request has an image).
-  const soloAugmented = await filterModelCandidates(
+  const accessFilteredSolo = await filterAdapterModels(
+    keyAccess,
     augmentModelsWithCapacityAdapter([modelStr], requiredCapabilities, settings),
+    [modelStr],
+  );
+  const soloAugmented = await filterModelCandidates(
+    accessFilteredSolo,
     routingContext,
   );
   if (soloAugmented.length > 1) {
@@ -141,7 +154,7 @@ export async function handleChat(request, clientRawRequest = null) {
       body,
       models: soloAugmented,
       handleSingleModel: withCapacityAdapterStripping(
-        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, routingContext),
+        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, routingContext, keyAccess),
         adapterAdded
       ),
       log,
@@ -160,6 +173,7 @@ export async function handleChat(request, clientRawRequest = null) {
     request,
     apiKey,
     routingContext,
+    keyAccess,
     requestedModel,
   );
 }
@@ -188,6 +202,7 @@ async function handleResolvedCombo({
   request,
   apiKey,
   routingContext,
+  keyAccess,
   settings,
   requiredCapabilities,
   comboModelsAreAuthorized = false,
@@ -207,7 +222,12 @@ async function handleResolvedCombo({
     requiredCapabilities,
     settings,
   );
-  const filteredAugmentedModels = await filterModelCandidates(augmentedModels, routingContext);
+  const accessFilteredModels = await filterAdapterModels(
+    keyAccess,
+    augmentedModels,
+    allowedComboModels,
+  );
+  const filteredAugmentedModels = await filterModelCandidates(accessFilteredModels, routingContext);
   if (filteredAugmentedModels.length === 0) {
     return emptyComboResponse(routingContext, comboName);
   }
@@ -224,7 +244,7 @@ async function handleResolvedCombo({
           const { tools, tool_choice, ...cleanBody } = clientRawRequest.body || {};
           cleanRawReq = { ...clientRawRequest, body: cleanBody };
         }
-        return handleSingleModelChat(b, m, cleanRawReq, request, apiKey, routingContext);
+        return handleSingleModelChat(b, m, cleanRawReq, request, apiKey, routingContext, keyAccess);
       },
       log,
       comboName,
@@ -239,7 +259,7 @@ async function handleResolvedCombo({
     body,
     models: filteredAugmentedModels,
     handleSingleModel: withCapacityAdapterStripping(
-      (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, routingContext),
+      (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, routingContext, keyAccess),
       adapterAdded
     ),
     log,
@@ -259,6 +279,7 @@ async function handleSingleModelChat(
   request,
   apiKey,
   routingContext,
+  keyAccess,
   requestedModel = null,
 ) {
   const modelInfo = await getModelInfo(modelStr);
@@ -277,6 +298,7 @@ async function handleSingleModelChat(
         request,
         apiKey,
         routingContext,
+        keyAccess,
         settings: chatSettings,
         requiredCapabilities,
       });

@@ -1,4 +1,4 @@
-import { getApiKeyByValue } from "@/lib/localDb";
+import { getApiKeyByKey } from "@/lib/db/repos/apiKeysRepo.js";
 import { getModelInfo } from "@/sse/services/model.js";
 import { resolveProviderId } from "@/shared/constants/providers.js";
 
@@ -10,7 +10,7 @@ export const ROUTING_MODE = Object.freeze({
 export async function resolveApiKeyRoutingContext({
   apiKey,
   requireApiKey,
-  lookup = getApiKeyByValue,
+  lookup = getApiKeyByKey,
 }) {
   if (!apiKey) {
     return requireApiKey
@@ -31,7 +31,10 @@ export async function resolveApiKeyRoutingContext({
     activeConnections: key.activeConnections || null,
   };
 
-  if (key.activeProviders === null) {
+  // Keys created before the custom provider-routing columns (and narrow test
+  // doubles from upstream access-control) omit the field entirely. Missing and
+  // explicit null both mean inherit the global provider set.
+  if (key.activeProviders == null) {
     return { ...baseContext, mode: ROUTING_MODE.UNRESTRICTED };
   }
 

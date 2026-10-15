@@ -15,6 +15,7 @@ import {
   resolveApiKeyRoutingContext,
 } from "@/sse/services/apiKeyRouting.js";
 import { errorResponse } from "open-sse/utils/error.js";
+import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels, routableQoderModels } from "open-sse/services/qoderModels.js";
@@ -677,7 +678,10 @@ export async function GET(request) {
     const routingContext = await resolveModelsRequestRoutingContext(request);
     if (!routingContext.ok) return errorResponse(routingContext.status, routingContext.message);
 
-    const data = await buildModelsList([LLM_KIND], { skipDynamicFetch, routingContext });
+    const data = await filterModelsListForKey(
+      await getKeyAccessContext(request),
+      await buildModelsList([LLM_KIND], { skipDynamicFetch, routingContext }),
+    );
     return Response.json({ object: "list", data }, {
       headers: { "Access-Control-Allow-Origin": "*" },
     });

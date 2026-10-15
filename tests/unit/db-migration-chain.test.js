@@ -178,7 +178,7 @@ describe("Schema migrations", () => {
 
     const backupRoot = path.join(tempDir, "db", "backups");
     const schemaBackups = fs.readdirSync(backupRoot)
-      .filter((name) => name.startsWith("schema-1-to-3-"));
+      .filter((name) => name.startsWith("schema-1-to-4-"));
     expect(schemaBackups).toHaveLength(1);
     expect(fs.existsSync(path.join(backupRoot, schemaBackups[0], "data.sqlite"))).toBe(true);
   });

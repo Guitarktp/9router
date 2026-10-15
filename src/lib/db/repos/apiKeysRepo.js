@@ -2,6 +2,8 @@ import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { resolveProviderAlias } from "open-sse/services/model.js";
+import { keyAccessFromColumns, keyAccessToColumns } from "@/shared/utils/keyAccess.js";
+import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
 
 export function parseActiveProviders(value) {
   if (value == null) return null;
@@ -115,6 +117,7 @@ function rowToKey(row) {
     activeProviders: parseActiveProviders(row.activeProviders),
     activeConnections: parseActiveConnections(row.activeConnections),
     createdAt: row.createdAt,
+    access: keyAccessFromColumns(row.accessRestricted, row.accessAllow),
   };
 }
 
@@ -130,11 +133,16 @@ export async function getApiKeyById(id) {
   return rowToKey(row);
 }
 
-export async function getApiKeyByValue(key) {
+// Used by the /v1 handlers to read the presented key's access settings.
+export async function getApiKeyByKey(key) {
   if (!key) return null;
   const db = await getAdapter();
-  return rowToKey(db.get("SELECT * FROM apiKeys WHERE key = ?", [key]));
+  const row = db.get(`SELECT * FROM apiKeys WHERE key = ?`, [key]);
+  return rowToKey(row);
 }
+
+// Backward-compatible name used by the custom provider/connection routing.
+export const getApiKeyByValue = getApiKeyByKey;
 
 export async function createApiKey(name, machineId) {
   if (!machineId) throw new Error("machineId is required");
@@ -150,10 +158,20 @@ export async function createApiKey(name, machineId) {
     activeProviders: null,
     activeConnections: null,
     createdAt: new Date().toISOString(),
+    access: { restricted: false, allow: [] },
   };
+  const cols = keyAccessToColumns(KEY_ACCESS_UNRESTRICTED);
   db.run(
-    `INSERT INTO apiKeys(id, key, name, machineId, isActive, activeProviders, activeConnections, createdAt) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-    [apiKey.id, apiKey.key, apiKey.name, apiKey.machineId, 1, null, null, apiKey.createdAt]
+    `INSERT INTO apiKeys(
+      id, key, name, machineId, isActive,
+      activeProviders, activeConnections,
+      accessRestricted, accessAllow, createdAt
+    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      apiKey.id, apiKey.key, apiKey.name, apiKey.machineId, 1,
+      null, null,
+      cols.accessRestricted, cols.accessAllow, apiKey.createdAt,
+    ],
   );
   return apiKey;
 }
@@ -185,11 +203,21 @@ export async function updateApiKey(id, data) {
       ...data,
       ...(Object.hasOwn(data, "activeConnections") ? { activeConnections } : {}),
     };
+    const cols = keyAccessToColumns(merged.access);
     db.run(
-      `UPDATE apiKeys SET key = ?, name = ?, machineId = ?, isActive = ?, activeProviders = ?, activeConnections = ? WHERE id = ?`,
-      [merged.key, merged.name, merged.machineId, merged.isActive ? 1 : 0, merged.activeProviders === null ? null : stringifyJson(merged.activeProviders), merged.activeConnections === null ? null : stringifyJson(merged.activeConnections), id]
+      `UPDATE apiKeys SET
+        key = ?, name = ?, machineId = ?, isActive = ?,
+        activeProviders = ?, activeConnections = ?,
+        accessRestricted = ?, accessAllow = ?
+       WHERE id = ?`,
+      [
+        merged.key, merged.name, merged.machineId, merged.isActive ? 1 : 0,
+        merged.activeProviders === null ? null : stringifyJson(merged.activeProviders),
+        merged.activeConnections === null ? null : stringifyJson(merged.activeConnections),
+        cols.accessRestricted, cols.accessAllow, id,
+      ],
     );
-    result = merged;
+    result = rowToKey(db.get(`SELECT * FROM apiKeys WHERE id = ?`, [id]));
   });
   return result;
 }

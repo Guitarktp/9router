@@ -14,11 +14,14 @@ vi.mock("open-sse/index.js", () => ({}));
 
 vi.mock("@/lib/localDb", () => ({
   getSettings: mocks.getSettings,
-  getApiKeyByValue: mocks.getApiKeyByValue,
   getProviderConnections: vi.fn(),
   validateApiKey: vi.fn(),
   updateProviderConnection: vi.fn(),
   getProxyPools: vi.fn(),
+}));
+
+vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({
+  getApiKeyByKey: mocks.getApiKeyByValue,
 }));
 
 vi.mock("@/sse/services/auth.js", async (importOriginal) => {

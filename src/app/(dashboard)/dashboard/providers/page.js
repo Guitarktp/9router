@@ -829,6 +829,7 @@ function ProvidersContent() {
               key={key}
               providerId={key}
               provider={info}
+              detailHref={buildProviderDetailHref(key, selectedView)}
               stats={getProviderStats(key, "cookie")}
               authType="cookie"
               onToggle={(active) => handleToggleProvider(key, "cookie", active)}

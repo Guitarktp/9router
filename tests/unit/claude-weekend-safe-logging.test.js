@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   updateProviderConnection: vi.fn(),
   Agent: vi.fn(),
   ProxyAgent: vi.fn(),
+  fetch: vi.fn(),
 }));
 
 vi.mock("open-sse/index.js", () => ({}), { virtual: true });
@@ -35,6 +36,7 @@ vi.mock("@/shared/constants/providers", () => ({
 vi.mock("undici", () => ({
   Agent: mocks.Agent,
   ProxyAgent: mocks.ProxyAgent,
+  fetch: mocks.fetch,
 }));
 
 const originalFetch = globalThis.fetch;
@@ -44,7 +46,8 @@ describe("Claude weekend scheduler-safe logging boundaries", () => {
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
-    globalThis.fetch = vi.fn().mockResolvedValue(new Response("ok", { status: 200 }));
+    mocks.fetch.mockResolvedValue(new Response("ok", { status: 200 }));
+    globalThis.fetch = mocks.fetch;
     mocks.getProxyPoolById.mockRejectedValue(new Error(RAW_ERROR));
     mocks.ProxyAgent.mockImplementation(function ProxyAgent() {
       throw new Error(RAW_ERROR);

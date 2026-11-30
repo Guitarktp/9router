@@ -56,8 +56,13 @@ async function getInternalHeaders() {
   return headers;
 }
 
-export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:${process.env.PORT || UPDATER_CONFIG.appPort}`) {
-  const headers = await getInternalHeaders();
+export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:${process.env.PORT || UPDATER_CONFIG.appPort}`, dashboardRouting) {
+  const headers = dashboardRouting
+    ? {
+        "Content-Type": "application/json",
+        ...(dashboardRouting.apiKey && { Authorization: `Bearer ${dashboardRouting.apiKey}` }),
+      }
+    : await getInternalHeaders();
   const start = Date.now();
 
   if (kind === "embedding") {
@@ -191,7 +196,8 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
     return { ok: true, latencyMs, error: null, status: res.status };
   }
 
-  const res = await fetch(`${baseUrl}/api/v1/chat/completions`, {
+  const endpoint = `${baseUrl}/api/v1/chat/completions`;
+  const requestInit = {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -205,7 +211,20 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
       messages: [{ role: "user", content: "hi" }],
     }),
     signal: AbortSignal.timeout(15000),
-  });
+  };
+  let res;
+  if (dashboardRouting) {
+    // This route already passed dashboard authentication. Keep the override
+    // in process so requests to the public chat endpoint cannot supply it.
+    const { handleChat } = await import("@/sse/handlers/chat.js");
+    const { initTranslators } = await import("open-sse/translator/index.js");
+    initTranslators();
+    res = await handleChat(new Request(endpoint, requestInit), null, {
+      requireApiKey: Boolean(dashboardRouting.apiKey),
+    });
+  } else {
+    res = await fetch(endpoint, requestInit);
+  }
   const latencyMs = Date.now() - start;
 
   const rawText = await res.text().catch(() => "");

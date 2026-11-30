@@ -39,7 +39,7 @@ import { resolveSmartChoice } from "../services/systemoneRouter.js";
  * Supports: OpenAI, Claude, Gemini, OpenAI Responses API formats
  * Format detection and translation handled by translator
  */
-export async function handleChat(request, clientRawRequest = null) {
+export async function handleChat(request, clientRawRequest = null, options = {}) {
   let body;
   try {
     body = await request.json();
@@ -78,7 +78,7 @@ export async function handleChat(request, clientRawRequest = null) {
   const settings = await getSettings();
   const routingContext = await resolveApiKeyRoutingContext({
     apiKey,
-    requireApiKey: !!settings.requireApiKey,
+    requireApiKey: options.requireApiKey ?? !!settings.requireApiKey,
   });
   if (!routingContext.ok) {
     log.warn("AUTH", routingContext.message);

@@ -3,7 +3,12 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getApiKeys: vi.fn(),
   getConsistentMachineId: vi.fn(),
+  handleChat: vi.fn(),
+  initTranslators: vi.fn(),
 }));
+
+vi.mock("@/sse/handlers/chat.js", () => ({ handleChat: mocks.handleChat }));
+vi.mock("open-sse/translator/index.js", () => ({ initTranslators: mocks.initTranslators }));
 
 vi.mock("@/lib/localDb", () => ({
   getApiKeys: mocks.getApiKeys,
@@ -42,6 +47,40 @@ describe("model test route kind routing", () => {
 
   afterEach(() => {
     global.fetch = originalFetch;
+  });
+
+  it.each([
+    ["global", null],
+    ["chosen", "Bearer test-selected-key"],
+  ])("tests the %s view with its own routing", async (view, authorization) => {
+    mocks.getApiKeys.mockResolvedValue([
+      { id: "first", key: "test-first-key", isActive: true },
+      { id: "chosen", key: "test-selected-key", isActive: true },
+    ]);
+    mocks.handleChat.mockImplementation(async (request, _raw, options) => {
+      if (request.headers.get("Authorization") !== authorization ||
+          options.requireApiKey !== (view !== "global")) {
+        return Response.json({ error: "Wrong routing" }, { status: 403 });
+      }
+      return Response.json({ choices: [{ message: { content: "hi" } }] });
+    });
+    const { POST } = await import("../../src/app/api/models/test/route.js");
+    const res = await POST(new Request("http://localhost/api/models/test", {
+      method: "POST",
+      body: JSON.stringify({ model: "cc/example", view }),
+    }));
+    expect(await res.json()).toMatchObject({ ok: true, status: 200 });
+  });
+
+  it("returns an error when the selected key is unavailable", async () => {
+    const { POST } = await import("../../src/app/api/models/test/route.js");
+    const res = await POST(new Request("http://localhost/api/models/test", {
+      method: "POST",
+      body: JSON.stringify({ model: "cc/example", view: "deleted" }),
+    }));
+    expect(res.status).toBe(404);
+    expect(mocks.handleChat).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it("routes image model tests to /api/v1/images/generations", async () => {

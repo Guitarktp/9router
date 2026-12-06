@@ -236,7 +236,9 @@ describe("API key chat provider routing", () => {
       .mockResolvedValueOnce({ connectionId: "claude-2", connectionName: "Two", accessToken: "t2" })
       .mockResolvedValueOnce({ connectionId: "claude-4", connectionName: "Four", accessToken: "t4" });
     mocks.handleChatCore
-      .mockResolvedValueOnce({ success: false, status: 429, error: "limited" })
+      .mockResolvedValueOnce({ success: false, status: 429, error: "rate limit",
+        response: new Response(null, { status: 429, headers: { "anthropic-ratelimit-unified-5h-status": "rejected" } }),
+      })
       .mockResolvedValueOnce({ success: true, response: Response.json({ ok: true }) });
     mocks.markAccountUnavailable.mockResolvedValue({ shouldFallback: true });
 

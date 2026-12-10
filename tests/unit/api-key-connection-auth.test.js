@@ -73,6 +73,20 @@ describe("API-key connection credential policy", () => {
     expect(result).toBeNull();
   });
 
+  it("requires both the configured auth type and the API-key connection policy", async () => {
+    mocks.getProviderConnections.mockResolvedValue([
+      { ...connection("oauth", 1), authType: "oauth" },
+      { ...connection("excluded-apikey", 2), authType: "apikey" },
+      { ...connection("allowed-apikey", 3), authType: "apikey" },
+    ]);
+    const { getProviderCredentials } = await import("@/sse/services/auth.js");
+    const result = await getProviderCredentials("kiro", null, "model", {
+      authType: "apikey",
+      allowedConnectionIds: new Set(["oauth", "allowed-apikey"]),
+    });
+    expect(result.connectionId).toBe("allowed-apikey");
+  });
+
   it("does not select a preferred connection outside the allowed policy", async () => {
     const { getProviderCredentials } = await import("@/sse/services/auth.js");
 

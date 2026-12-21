@@ -4,6 +4,16 @@ import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { resolveProviderAlias } from "open-sse/services/model.js";
 import { keyAccessFromColumns, keyAccessToColumns } from "@/shared/utils/keyAccess.js";
 import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
+import { isKeyExpired, limitPeriodBounds } from "@/shared/utils/keyLimits.js";
+
+function limitFromColumns(row) {
+  if (!row.limitType || !(row.limitValue > 0)) return null;
+  return { type: row.limitType, value: row.limitValue, reset: row.limitReset || "never" };
+}
+
+function limitToColumns(limit) {
+  return limit ? [limit.type, limit.value, limit.reset] : [null, null, null];
+}
 
 export function parseActiveProviders(value) {
   if (value == null) return null;
@@ -112,12 +122,15 @@ function rowToKey(row) {
     id: row.id,
     key: row.key,
     name: row.name,
+    note: row.note || null,
     machineId: row.machineId,
     isActive: row.isActive === 1 || row.isActive === true,
     activeProviders: parseActiveProviders(row.activeProviders),
     activeConnections: parseActiveConnections(row.activeConnections),
     createdAt: row.createdAt,
     access: keyAccessFromColumns(row.accessRestricted, row.accessAllow),
+    limit: limitFromColumns(row),
+    expiresAt: row.expiresAt || null,
   };
 }
 
@@ -144,7 +157,7 @@ export async function getApiKeyByKey(key) {
 // Backward-compatible name used by the custom provider/connection routing.
 export const getApiKeyByValue = getApiKeyByKey;
 
-export async function createApiKey(name, machineId) {
+export async function createApiKey(name, machineId, limits = {}) {
   if (!machineId) throw new Error("machineId is required");
   const db = await getAdapter();
   const { generateApiKeyWithMachine } = await import("@/shared/utils/apiKey");
@@ -152,6 +165,7 @@ export async function createApiKey(name, machineId) {
   const apiKey = {
     id: uuidv4(),
     name,
+    note: null,
     key: result.key,
     machineId,
     isActive: true,
@@ -159,18 +173,20 @@ export async function createApiKey(name, machineId) {
     activeConnections: null,
     createdAt: new Date().toISOString(),
     access: { restricted: false, allow: [] },
+    limit: limits.limit || null,
+    expiresAt: limits.expiresAt || null,
   };
   const cols = keyAccessToColumns(KEY_ACCESS_UNRESTRICTED);
   db.run(
     `INSERT INTO apiKeys(
       id, key, name, machineId, isActive,
       activeProviders, activeConnections,
-      accessRestricted, accessAllow, createdAt
-    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      accessRestricted, accessAllow, createdAt, note, limitType, limitValue, limitReset, expiresAt
+    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       apiKey.id, apiKey.key, apiKey.name, apiKey.machineId, 1,
       null, null,
-      cols.accessRestricted, cols.accessAllow, apiKey.createdAt,
+      cols.accessRestricted, cols.accessAllow, apiKey.createdAt, apiKey.note || null, ...limitToColumns(apiKey.limit), apiKey.expiresAt,
     ],
   );
   return apiKey;
@@ -208,13 +224,13 @@ export async function updateApiKey(id, data) {
       `UPDATE apiKeys SET
         key = ?, name = ?, machineId = ?, isActive = ?,
         activeProviders = ?, activeConnections = ?,
-        accessRestricted = ?, accessAllow = ?
+        accessRestricted = ?, accessAllow = ?, note = ?, limitType = ?, limitValue = ?, limitReset = ?, expiresAt = ?
        WHERE id = ?`,
       [
         merged.key, merged.name, merged.machineId, merged.isActive ? 1 : 0,
         merged.activeProviders === null ? null : stringifyJson(merged.activeProviders),
         merged.activeConnections === null ? null : stringifyJson(merged.activeConnections),
-        cols.accessRestricted, cols.accessAllow, id,
+        cols.accessRestricted, cols.accessAllow, merged.note || null, ...limitToColumns(merged.limit), merged.expiresAt || null, id,
       ],
     );
     result = rowToKey(db.get(`SELECT * FROM apiKeys WHERE id = ?`, [id]));
@@ -230,7 +246,19 @@ export async function deleteApiKey(id) {
 
 export async function validateApiKey(key) {
   const db = await getAdapter();
-  const row = db.get(`SELECT isActive FROM apiKeys WHERE key = ?`, [key]);
-  if (!row) return false;
+  const row = db.get(`SELECT isActive, expiresAt FROM apiKeys WHERE key = ?`, [key]);
+  if (!row || isKeyExpired(row)) return false;
   return row.isActive === 1 || row.isActive === true;
+}
+
+/** Spend of `key` in its limit's current reset period: { cost, tokens }. */
+export async function getApiKeyPeriodUsage(key, reset, now = new Date()) {
+  const db = await getAdapter();
+  const { start } = limitPeriodBounds(reset, now);
+  const row = db.get(
+    `SELECT COALESCE(SUM(cost), 0) AS cost, COALESCE(SUM(promptTokens + completionTokens), 0) AS tokens
+     FROM usageHistory WHERE apiKey = ?${start ? " AND timestamp >= ?" : ""}`,
+    start ? [key, start.toISOString()] : [key]
+  );
+  return { cost: row?.cost || 0, tokens: row?.tokens || 0 };
 }

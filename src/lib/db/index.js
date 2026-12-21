@@ -8,6 +8,7 @@ import {
 } from "./repos/apiKeysRepo.js";
 import { keyAccessFromColumns, keyAccessToColumns, validateKeyAccessInput } from "@/shared/utils/keyAccess.js";
 import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
+import { validateKeyLimitInput } from "@/shared/utils/keyLimits.js";
 
 // Settings
 export {
@@ -36,7 +37,7 @@ export {
 
 // API keys
 export {
-  getApiKeys, getApiKeyById, getApiKeyByKey, getApiKeyByValue, createApiKey, updateApiKey, deleteApiKey, validateApiKey,
+  getApiKeys, getApiKeyById, getApiKeyByKey, getApiKeyByValue, createApiKey, updateApiKey, deleteApiKey, validateApiKey, getApiKeyPeriodUsage,
 } from "./repos/apiKeysRepo.js";
 
 // Combos
@@ -64,7 +65,7 @@ export {
 
 // Usage
 export {
-  statsEmitter, trackPendingRequest, getActiveRequests,
+  statsEmitter, trackPendingRequest, getActiveRequests, getActiveProviders,
   saveRequestUsage, getUsageHistory, getUsageStats, getChartData,
   appendRequestLog, getRecentLogs,
 } from "./repos/usageRepo.js";
@@ -88,6 +89,9 @@ export async function exportDb() {
       id: r.id,
       key: r.key,
       name: r.name,
+      note: r.note || null,
+      limit: r.limitType && r.limitValue > 0 ? { type: r.limitType, value: r.limitValue, reset: r.limitReset || "never" } : null,
+      expiresAt: r.expiresAt || null,
       machineId: r.machineId,
       isActive: r.isActive === 1,
       activeProviders: parseActiveProviders(r.activeProviders),
@@ -169,18 +173,21 @@ export async function importDb(payload) {
         access = checked.value;
       }
       const cols = keyAccessToColumns(access);
+      const limits = validateKeyLimitInput(k);
+      if (!limits.ok) throw new Error(`apiKeys ${k.id}: ${limits.error}`);
       db.run(
         `INSERT OR REPLACE INTO apiKeys(
           id, key, name, machineId, isActive,
           activeProviders, activeConnections,
-          accessRestricted, accessAllow, createdAt
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          accessRestricted, accessAllow, createdAt, note, limitType, limitValue, limitReset, expiresAt
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           k.id, k.key, k.name || null, k.machineId || null, k.isActive === false ? 0 : 1,
           activeProviders === null ? null : stringifyJson(activeProviders),
           activeConnections === null ? null : stringifyJson(activeConnections),
           cols.accessRestricted, cols.accessAllow,
-          k.createdAt || new Date().toISOString(),
+          k.createdAt || new Date().toISOString(), k.note || null,
+          limits.value.limit?.type || null, limits.value.limit?.value || null, limits.value.limit?.reset || null, limits.value.expiresAt || null,
         ],
       );
     }

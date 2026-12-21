@@ -1,6 +1,6 @@
-import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
+import { getProviderConnections, getProviderConnectionById, validateApiKey, updateProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/connectionProxy";
-import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil } from "open-sse/services/accountFallback.js";
+import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil, MODEL_LOCK_PREFIX, MODEL_LOCK_ALL } from "open-sse/services/accountFallback.js";
 import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
@@ -29,20 +29,21 @@ function githubMonthlyResetMs(status, errorText, provider) {
  * @param {string} [options.authType] - Require connections of the given authentication type
  */
 export async function getProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
-  const credentials = await selectProviderCredentials(provider, excludeConnectionIds, model, options);
+  const allowed = new Set();
+  const credentials = await selectProviderCredentials(provider, excludeConnectionIds, model, options, allowed);
   const providerId = resolveProviderId(provider);
-  if (!credentials?.allRateLimited || providerId !== "codex") return credentials;
-
-  // A Codex usage limit can be reset outside 9router (for example a reset
-  // credit consumed in the Codex app). The model lock only stores the old
-  // resets_at, so ask the live usage endpoint before reporting the account as
-  // still limited, then select again with the recovered connections.
-  const { recoverCodexRateLimitLocks } = await import("./codexQuotaRecovery.js");
-  if (!await recoverCodexRateLimitLocks(providerId, model, options.allowedConnectionIds)) return credentials;
+  if (providerId !== "codex" && providerId !== "claude") return credentials;
+  if (!credentials) return credentials;
+  if (!allowed.size) return credentials;
+  const recover = providerId === "codex"
+    ? (await import("./codexQuotaRecovery.js")).recoverCodexRateLimitLocks
+    : (await import("./claudeQuotaRecovery.js")).recoverClaudeRateLimitLocks;
+  if (!credentials.allRateLimited) { void recover(providerId, model, allowed); return credentials; }
+  if (!await recover(providerId, model, allowed)) return credentials;
   return selectProviderCredentials(provider, excludeConnectionIds, model, options);
 }
 
-async function selectProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
+async function selectProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}, recoveryIds = null) {
   // Normalize to Set for consistent handling
   const excludeSet = excludeConnectionIds instanceof Set
     ? excludeConnectionIds
@@ -119,6 +120,13 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
     const connections = effectiveAllowedConnectionIds === null
       ? globalConnections
       : globalConnections.filter((connection) => effectiveAllowedConnectionIds.has(connection.id));
+    if (recoveryIds && (providerId === "codex" || providerId === "claude")) {
+      for (const connection of connections) {
+        if (Number(connection.errorCode) === 429 && isModelLockActive(connection, model)) {
+          recoveryIds.add(connection.id);
+        }
+      }
+    }
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
     if (connections.length === 0) {
@@ -408,6 +416,76 @@ export async function clearAccountError(connectionId, currentConnection, model =
 }
 
 export { extractApiKey };
+const RATE_LIMIT_STATUS = 429;
+
+function getWindowRemainingPercent(window) {
+  if (!window || typeof window !== "object" || window.unlimited) return null;
+  if (typeof window.remainingPercentage === "number") return window.remainingPercentage;
+  const total = Number(window.total);
+  const used = Number(window.used);
+  if (total > 0 && Number.isFinite(used)) return ((total - used) / total) * 100;
+  return null;
+}
+
+/** True only when the usage read measured at least one window and none is exhausted. */
+function hasQuotaCapacity(quotas) {
+  const measured = Object.values(quotas || {}).map(getWindowRemainingPercent).filter((v) => v !== null);
+  return measured.length > 0 && measured.every((v) => v > 0);
+}
+
+/** Whether a usage read proves the upstream limit behind this lock key is free again. */
+async function isLockReleasedByUsage(provider, usage, lockKey) {
+  if (provider === "codex") return usage.limitReached === false;
+  if (provider === "claude") {
+    const model = lockKey === MODEL_LOCK_ALL ? null : lockKey.slice(MODEL_LOCK_PREFIX.length);
+    const { isClaudeUsageAvailable } = await import("./claudeQuotaRecovery.js");
+    return isClaudeUsageAvailable(usage, model);
+  }
+  return hasQuotaCapacity(usage.quotas);
+}
+
+/**
+ * Unlock a 429-limited account when a usage read shows its quota is available again
+ * (reset or quota bought outside 9router). Other errors (401/403/5xx) are left alone.
+ * @param {string} connectionId
+ * @param {object} usage - result of getUsageForProvider
+ * @param {number} readStartedAt - ms timestamp taken before the usage read
+ * @returns {Promise<boolean>} true when the account was unlocked
+ */
+export async function releaseRateLimitFromUsage(connectionId, usage, readStartedAt) {
+  if (!usage?.quotas || usage.message) return false;
+  // Re-read: a fresh 429 may have landed while usage was in flight.
+  const conn = await getProviderConnectionById(connectionId);
+  if (!conn || Number(conn.errorCode) !== RATE_LIMIT_STATUS) return false;
+  if (new Date(conn.lastErrorAt).getTime() > readStartedAt) return false;
+
+  const now = Date.now();
+  const lockKeys = Object.keys(conn).filter((k) => k.startsWith(MODEL_LOCK_PREFIX) && conn[k]);
+  const activeLocks = lockKeys.filter((k) => new Date(conn[k]).getTime() > now);
+  let released;
+  if (activeLocks.length) {
+    released = [];
+    for (const key of activeLocks) {
+      if (await isLockReleasedByUsage(conn.provider, usage, key)) released.push(key);
+    }
+    if (released.length === 0) return false;
+  } else {
+    // Locks already expired but the 429 status stayed: clear it only when usage proves capacity.
+    if (!await isLockReleasedByUsage(conn.provider, usage, MODEL_LOCK_ALL)) return false;
+    released = [];
+  }
+
+  // Clear the released locks plus any expired ones.
+  const update = Object.fromEntries(lockKeys
+    .filter((k) => released.includes(k) || !activeLocks.includes(k))
+    .map((k) => [k, null]));
+  if (released.length === activeLocks.length) {
+    Object.assign(update, { testStatus: "active", lastError: null, errorCode: null, lastErrorAt: null, backoffLevel: 0 });
+  }
+  await updateProviderConnection(conn.id, update);
+  log.info("AUTH", `${conn.provider} | usage shows quota available, released ${released.length || "stale"} 429 lock(s) for ${conn.id?.slice(0, 8)}`);
+  return true;
+}
 
 /**
  * Validate API key (optional - for local use can skip)

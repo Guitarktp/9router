@@ -33,6 +33,8 @@ vi.mock("@/shared/constants/config", () => ({
   APIKEY_PROVIDERS: {},
 }));
 vi.mock("@/shared/constants/providers", () => ({
+  OAUTH_PROVIDERS: { claude: { id: "claude", name: "Claude" } },
+  APIKEY_PROVIDERS: {},
   MEDIA_PROVIDER_KINDS: [],
   AI_PROVIDERS: {},
 }));

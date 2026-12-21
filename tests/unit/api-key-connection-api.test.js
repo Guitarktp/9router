@@ -158,7 +158,7 @@ describe("API-key connection policy routes", () => {
       { id: "key-1", catalogFiltered: true },
     ]);
     await expect(response.json()).resolves.toEqual({
-      keys: [{ id: "key-1", catalogFiltered: true, connectionsFiltered: true }],
+      keys: [{ id: "key-1", catalogFiltered: true, connectionsFiltered: true, limitStatus: null }],
     });
   });
 

@@ -84,6 +84,15 @@ describe("API-key routing policy", () => {
     expect(resolveModelInfo).not.toHaveBeenCalled();
   });
 
+  it("keeps nested combos only when they reach an allowed provider", async () => {
+    const { filterModelCandidates } = await import("@/sse/services/apiKeyRouting.js");
+    const context = { mode: "restricted", activeProviders: new Set(["claude"]) };
+    const resolveModelInfo = async model => ({ provider: model.startsWith("cc/") ? "claude" : "codex" });
+    const combos = { allowed: ["cx/no", "cc/yes"], denied: ["cx/no"], cycle: ["cycle"] };
+    await expect(filterModelCandidates(["allowed", "denied", "cycle"], context, resolveModelInfo, name => combos[name]))
+      .resolves.toEqual(["allowed"]);
+  });
+
   it("allows a route-specific error code without changing the default type", async () => {
     const { buildErrorBody } = await import("../../open-sse/utils/error.js");
 

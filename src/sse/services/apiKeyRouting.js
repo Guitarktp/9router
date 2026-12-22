@@ -55,11 +55,20 @@ export function isProviderActive(context, providerId) {
   return context.mode === ROUTING_MODE.UNRESTRICTED || context.activeProviders?.has(providerId) === true;
 }
 
-export async function filterModelCandidates(models, context, resolveModelInfo = getModelInfo) {
+export async function filterModelCandidates(models, context, resolveModelInfo = getModelInfo, resolveCombo = null, path = new Set()) {
   if (context.mode === ROUTING_MODE.UNRESTRICTED) return models;
 
   const allowedModels = [];
   for (const model of models) {
+    if (typeof model !== "string" || path.has(model)) continue;
+    if (resolveCombo && !model.includes("/")) {
+      const nested = await resolveCombo(model);
+      if (Array.isArray(nested)) {
+        const children = await filterModelCandidates(nested, context, resolveModelInfo, resolveCombo, new Set(path).add(model));
+        if (children.length) allowedModels.push(model);
+        continue;
+      }
+    }
     const modelInfo = await resolveModelInfo(model);
     if (modelInfo?.provider && isProviderActive(context, modelInfo.provider)) {
       allowedModels.push(model);
